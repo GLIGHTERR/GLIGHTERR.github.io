@@ -7,6 +7,19 @@ on:
       - "site/**"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
+    inputs:
+      source_repo:
+        description: Source repository that created the preview artifact
+        required: false
+        type: string
+      source_sha:
+        description: Immutable source commit used to build the preview
+        required: false
+        type: string
+      public_sha:
+        description: Immutable public repository commit containing the artifact
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,7 +28,8 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # Every source publish must reach a terminal deployment, even when both apps publish together.
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -25,9 +39,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.public_sha || github.sha }}
+      - name: Verify dispatched preview provenance
+        if: ${{ inputs.public_sha != '' }}
+        env:
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          PUBLIC_SHA: ${{ inputs.public_sha }}
+        run: |
+          test "$PUBLIC_SHA" = "$(git rev-parse HEAD)"
+          case "$SOURCE_REPO" in
+            GLIGHTERR/smart-chu|GLIGHTERR/smart-tro) ;;
+            *) echo "::error::Unexpected preview source repository: $SOURCE_REPO"; exit 1 ;;
+          esac
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::A dispatched preview requires a lowercase 40-character source SHA."
+            exit 1
+          }
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Publish deployment evidence
+        env:
+          SOURCE_REPO: ${{ inputs.source_repo || github.repository }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          PUBLIC_SHA: ${{ inputs.public_sha || github.sha }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          {
+            echo "## Public preview deployment"
+            echo
+            echo "- Source: \`$SOURCE_REPO@$SOURCE_SHA\`"
+            echo "- Public commit: \`$PUBLIC_SHA\`"
+            echo "- Pages URL: $PAGE_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
